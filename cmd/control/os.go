@@ -76,7 +76,7 @@ func osSubcommands() []cli.Command {
 			Flags: []cli.Flag{
 				cli.BoolFlag{
 					Name:  "update, u",
-					Usage: "update engine cache",
+					Usage: "bypass the CDN cache and fetch the latest release list",
 				},
 			},
 			Action: osMetaDataGet,
@@ -117,13 +117,10 @@ func getImages(update bool) (*Images, error) {
 		upgradeURL = u.String()
 
 		if update {
-			_, err := network.UpdateCache(upgradeURL)
-			if err != nil {
-				log.Errorf("Failed to update os caches: %v", err)
-			}
+			body, err = network.LoadFromNetworkFresh(upgradeURL)
+		} else {
+			body, err = network.LoadFromNetwork(upgradeURL)
 		}
-
-		body, err = network.LoadFromNetwork(upgradeURL)
 		if err != nil {
 			return nil, err
 		}
@@ -185,7 +182,7 @@ func osMetaDataGet(c *cli.Context) error {
 }
 
 func getLatestImage() (string, error) {
-	images, err := getImages(false)
+	images, err := getImages(true)
 	if err != nil {
 		return "", err
 	}

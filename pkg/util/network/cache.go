@@ -55,5 +55,5 @@ func cacheMove(location string) (string, error) {
 }
 
 func cacheMoveBack(name string) error {
-	return os.Rename(name, strings.TrimRight(name, "_temp"))
+	return os.Rename(name, strings.TrimSuffix(name, "_temp"))
 }

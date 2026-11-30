@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io/ioutil"
 	"net"
+	"net/http"
+	neturl "net/url"
 	"os"
 	"strings"
 
@@ -102,6 +104,49 @@ func LoadFromNetworkWithCache(location string) ([]byte, error) {
 }
 
 func LoadFromNetwork(location string) ([]byte, error) {
+	return loadFromNetwork(location, nil)
+}
+
+// LoadFromNetworkFresh fetches location while bypassing CDN caches where
+// possible. raw.githubusercontent.com caches files for 5 minutes and ignores
+// query strings, so a freshly pushed file (e.g. releases.yml) is not visible
+// right away. For such URLs the file is fetched through the GitHub contents
+// API instead, falling back to the raw URL if that fails (e.g. rate limit).
+func LoadFromNetworkFresh(location string) ([]byte, error) {
+	if apiURL, ok := githubContentsURL(location); ok {
+		header := http.Header{}
+		header.Set("Accept", "application/vnd.github.raw")
+		bytes, err := loadFromNetwork(apiURL, header)
+		if err == nil {
+			cacheAdd(location, bytes)
+			return bytes, nil
+		}
+		log.Warnf("Failed to load %s via GitHub API, falling back to %s (may be up to 5 minutes old): %v", apiURL, location, err)
+	}
+	return LoadFromNetwork(location)
+}
+
+// githubContentsURL converts https://raw.githubusercontent.com/OWNER/REPO/REF/PATH
+// to the equivalent GitHub contents API URL. REF must not contain slashes.
+func githubContentsURL(location string) (string, bool) {
+	u, err := neturl.Parse(location)
+	if err != nil || u.Host != "raw.githubusercontent.com" {
+		return "", false
+	}
+	parts := strings.SplitN(strings.TrimPrefix(u.Path, "/"), "/", 4)
+	if len(parts) != 4 || parts[0] == "" || parts[1] == "" || parts[2] == "" || parts[3] == "" {
+		return "", false
+	}
+	api := neturl.URL{
+		Scheme:   "https",
+		Host:     "api.github.com",
+		Path:     fmt.Sprintf("/repos/%s/%s/contents/%s", parts[0], parts[1], parts[3]),
+		RawQuery: neturl.Values{"ref": {parts[2]}}.Encode(),
+	}
+	return api.String(), true
+}
+
+func loadFromNetwork(location string, header http.Header) ([]byte, error) {
 	var err error
 
 	if err = AllDefaultGWOK(DefaultRoutesCheckTimeout); err != nil {
@@ -111,7 +156,7 @@ func LoadFromNetwork(location string) ([]byte, error) {
 
 	net.DefaultResolver.PreferGo = true
 	cfg := config.LoadConfig()
-	client := httpRetry.NewHTTPClient()
+	client := httpRetry.NewHTTPClientHeader(header)
 	client.MaxRetries = cfg.Rancher.HTTPLoadRetries
 	log.Debugf("start trying LoadFromNetwork(%s)", location)
 	bytes, err := client.GetRetry(location)
@@ -218,22 +263,28 @@ func UpdateCaches(urls []string, key string) error {
 
 func UpdateCache(location string) ([]byte, error) {
 	// move cache file to temp directory
+	// (a missing cache file is fine: there is just nothing to restore)
 	tempFile, err := cacheMove(location)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
 
 	content, err := LoadResource(location, true)
 	if err != nil {
+		if tempFile == "" {
+			return nil, err
+		}
 		// move back old cache file
 		if err := cacheMoveBack(tempFile); err != nil {
 			return nil, err
 		}
-		return ioutil.ReadFile(location)
+		return cacheLookup(location), nil
 	}
 	// remove old cache file
-	if err := os.Remove(tempFile); err != nil {
-		return nil, err
+	if tempFile != "" {
+		if err := os.Remove(tempFile); err != nil {
+			return nil, err
+		}
 	}
 
 	return content, nil
