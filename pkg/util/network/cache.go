@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"io/ioutil"
 	"os"
-	"strings"
 
 	"github.com/burmilla/os/pkg/log"
 )
@@ -43,17 +42,4 @@ func cacheAdd(location string, data []byte) {
 
 	cacheFile := cacheDirectory + locationHash(location)
 	os.Rename(tempFile.Name(), cacheFile)
-}
-
-func cacheMove(location string) (string, error) {
-	cacheFile := cacheDirectory + locationHash(location)
-	tempFile := cacheFile + "_temp"
-	if err := os.Rename(cacheFile, tempFile); err != nil {
-		return "", err
-	}
-	return tempFile, nil
-}
-
-func cacheMoveBack(name string) error {
-	return os.Rename(name, strings.TrimSuffix(name, "_temp"))
 }
