@@ -11,7 +11,6 @@ import (
 	"github.com/burmilla/os/pkg/util"
 	"github.com/burmilla/os/pkg/util/network"
 
-	dockerApp "github.com/burmilla/os/pkg/libcompose/cli/docker/app"
 	"github.com/burmilla/os/pkg/libcompose/project"
 	"github.com/codegangsta/cli"
 )
@@ -38,9 +37,11 @@ func Commands() cli.Command {
 	app.Name = "service"
 	app.ShortName = "s"
 	app.Before = beforeApp
-	app.Flags = append(dockerApp.DockerClientFlags(), cli.BoolFlag{
-		Name: "verbose,debug",
-	})
+	app.Flags = []cli.Flag{
+		cli.BoolFlag{
+			Name: "verbose,debug",
+		},
+	}
 	app.Subcommands = append(serviceSubCommands(),
 		command.BuildCommand(factory),
 		command.CreateCommand(factory),
