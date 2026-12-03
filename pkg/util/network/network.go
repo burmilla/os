@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/ioutil"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 
@@ -102,6 +103,30 @@ func LoadFromNetworkWithCache(location string) ([]byte, error) {
 }
 
 func LoadFromNetwork(location string) ([]byte, error) {
+	bytes, err := loadFromNetwork(location, nil)
+	if err != nil {
+		return nil, err
+	}
+	cacheAdd(location, bytes)
+	return bytes, nil
+}
+
+// LoadFromNetworkFresh is LoadFromNetwork, but bypasses the 5-minute CDN
+// cache of raw.githubusercontent.com (see github.go).
+func LoadFromNetworkFresh(location string) ([]byte, error) {
+	return loadFresh(newCommitResolver(), location)
+}
+
+func loadFresh(r *commitResolver, location string) ([]byte, error) {
+	bytes, err := loadFromNetwork(r.freshURL(location), nil)
+	if err != nil {
+		return nil, err
+	}
+	cacheAdd(location, bytes)
+	return bytes, nil
+}
+
+func loadFromNetwork(location string, header http.Header) ([]byte, error) {
 	var err error
 
 	if err = AllDefaultGWOK(DefaultRoutesCheckTimeout); err != nil {
@@ -111,7 +136,7 @@ func LoadFromNetwork(location string) ([]byte, error) {
 
 	net.DefaultResolver.PreferGo = true
 	cfg := config.LoadConfig()
-	client := httpRetry.NewHTTPClient()
+	client := httpRetry.NewHTTPClientHeader(header)
 	client.MaxRetries = cfg.Rancher.HTTPLoadRetries
 	log.Debugf("start trying LoadFromNetwork(%s)", location)
 	bytes, err := client.GetRetry(location)
@@ -120,7 +145,6 @@ func LoadFromNetwork(location string) ([]byte, error) {
 		return nil, err
 	}
 	log.Debugf("LoadFromNetwork(%s) returned", location)
-	cacheAdd(location, bytes)
 
 	return bytes, nil
 }
@@ -192,10 +216,14 @@ func LoadMultiEngineResource(name string) ([]byte, error) {
 	return nil, err
 }
 
+// UpdateCaches refreshes the cached index.yml of each repository and the
+// files of all entries listed under key. Files in a GitHub repository are
+// all downloaded from the same, current commit.
 func UpdateCaches(urls []string, key string) error {
+	r := newCommitResolver()
 	for _, url := range urls {
 		indexURL := fmt.Sprintf("%s/index.yml", url)
-		content, err := UpdateCache(indexURL)
+		content, err := updateCache(r, indexURL)
 		if err != nil {
 			return err
 		}
@@ -210,31 +238,29 @@ func UpdateCaches(urls []string, key string) error {
 		for _, name := range list {
 			serviceURL := serviceURL(url, name)
 			// no need to handle error
-			UpdateCache(serviceURL)
+			updateCache(r, serviceURL)
 		}
 	}
 	return nil
 }
 
+// UpdateCache downloads location again and replaces its cached copy. If the
+// download fails, the cached copy (if any) is kept and returned.
 func UpdateCache(location string) ([]byte, error) {
-	// move cache file to temp directory
-	tempFile, err := cacheMove(location)
-	if err != nil {
-		return nil, err
-	}
+	return updateCache(newCommitResolver(), location)
+}
 
-	content, err := LoadResource(location, true)
+func updateCache(r *commitResolver, location string) ([]byte, error) {
+	if !strings.HasPrefix(location, "http:/") && !strings.HasPrefix(location, "https:/") {
+		return LoadResource(location, true)
+	}
+	content, err := loadFresh(r, location)
 	if err != nil {
-		// move back old cache file
-		if err := cacheMoveBack(tempFile); err != nil {
-			return nil, err
+		if cached := cacheLookup(location); cached != nil {
+			log.Warnf("Failed to update %s, using the cached copy: %v", location, err)
+			return cached, nil
 		}
-		return ioutil.ReadFile(location)
-	}
-	// remove old cache file
-	if err := os.Remove(tempFile); err != nil {
 		return nil, err
 	}
-
 	return content, nil
 }
